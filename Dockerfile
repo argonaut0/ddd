@@ -2,12 +2,11 @@
 # STEP 1 build binary
 ############################
 FROM golang:alpine AS builder
-RUN apk update && apk add --no-cache git
 WORKDIR /app
+COPY go.mod go.sum ./
+RUN go mod download
 COPY . .
-RUN go mod tidy
-# Build the binary.
-RUN GOOS=linux GOARCH=amd64 go build -ldflags="-w -s" -o /go/bin/ddd ./cmd
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-w -s" -o /go/bin/ddd ./cmd
 ############################
 # STEP 2 build image
 ############################
@@ -16,5 +15,6 @@ FROM scratch
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 # Copy static binary
 COPY --from=builder /go/bin/ddd /go/bin/ddd
-# Run the binary.
+# Mount your config here (or set DDD_CONFIG / pass -config).
+ENV DDD_CONFIG=/etc/ddd/config.yaml
 ENTRYPOINT ["/go/bin/ddd"]

@@ -1,0 +1,47 @@
+# ddd example configuration. Copy to /etc/ddd/config.yaml (or pass -config).
+# ${VAR} references in string values are replaced from the environment.
+
+interval: 2m             # how often addresses are checked
+force_update_after: 30m  # re-push a record even if unchanged after this long
+ttl: 5m                  # default TTL for records
+log_level: info          # debug | info | warn | error
+
+# DNS provider accounts. `provider` is a libdns provider name (`ddd providers`),
+# `config` its settings (`ddd providers <name>`).
+endpoints:
+  cloudflare:
+    provider: cloudflare
+    zone: example.com     # default zone for records using this endpoint
+    config:
+      api_token: ${CLOUDFLARE_API_TOKEN}
+
+  home-rfc2136:
+    provider: rfc2136
+    zone: home.example.org
+    config:
+      server: 192.168.1.1:53
+      key_name: ddd.
+      key_alg: hmac-sha256
+      key: ${RFC2136_KEY}
+
+# Address discovery methods can be shared with YAML anchors.
+records:
+  - name: home                # relative to the zone; "@" is the apex
+    endpoint: cloudflare
+    type: A                   # A | AAAA
+    discovery: &web           # method: web asks a URL for our address; the
+      method: web             # connection is forced to IPv4/IPv6 to match
+      url: https://icanhazip.com  # the record type, so one URL serves both.
+
+  - name: home
+    endpoint: cloudflare
+    type: AAAA
+    discovery: *web
+
+  - name: gateway
+    endpoint: home-rfc2136
+    type: AAAA
+    ttl: 60s
+    discovery:
+      method: interface       # first public address on a local interface
+      name: eth0

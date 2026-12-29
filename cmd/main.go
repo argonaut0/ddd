@@ -1,130 +1,96 @@
 package main
 
 import (
+	"context"
+	"flag"
+	"fmt"
 	"log/slog"
 	"os"
-	"strconv"
+	"os/signal"
 	"strings"
-	"time"
+	"syscall"
 
+	"github.com/argonaut0/ddd/pkg/config"
 	"github.com/argonaut0/ddd/pkg/ddd"
 	"github.com/argonaut0/ddd/pkg/providers"
 )
 
-const LOG_LEVEL = "DEBUG"
+const usage = `usage: ddd [-config file] [-once] [-check]
+       ddd providers [name]
 
-var programLogLevel = new(slog.LevelVar)
+  -config  path to the YAML config (default $DDD_CONFIG or /etc/ddd/config.yaml)
+  -once    update all records once, then exit (non-zero if any failed)
+  -check   validate the config and exit
+  providers  list supported DNS providers, or the config keys of one provider
+`
 
 func main() {
-	h := slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: programLogLevel})
-	slog.SetDefault(slog.New(h))
-	programLogLevel.Set(slog.LevelDebug)
-
-	usev4 := os.Getenv("DDD_USE_IPV4")
-	usev6 := os.Getenv("DDD_USE_IPV6")
-	if usev4 == "" && usev6 == "" {
-		slog.Error("fatal: DDD_USE_IPV4 or DDD_USE_IPV6 must be set")
-		os.Exit(1)
+	if len(os.Args) > 1 && os.Args[1] == "providers" {
+		listProviders(os.Args[2:])
+		return
 	}
 
-	var addressSource ddd.AddressSource
-	addressSourceEnvVar := os.Getenv("DDD_ADDRESS_SOURCE")
-	if addressSourceEnvVar == "web" {
-		addressSource = ddd.SOURCE_WEB
-	} else if addressSourceEnvVar == "interface" {
-		addressSource = ddd.SOURCE_INTERFACE
-	} else {
-		slog.Error("fatal: DDD_ADDRESS_SOURCE must be one of [web, interface]")
-		os.Exit(1)
+	defPath := os.Getenv("DDD_CONFIG")
+	if defPath == "" {
+		defPath = "/etc/ddd/config.yaml"
 	}
+	path := flag.String("config", defPath, "path to config file")
+	once := flag.Bool("once", false, "update once and exit")
+	check := flag.Bool("check", false, "validate config and exit")
+	flag.Usage = func() { fmt.Fprint(os.Stderr, usage) }
+	flag.Parse()
 
-	var recordTTL time.Duration
-	recordTTLEnvVar := os.Getenv("DDD_RECORD_TTL")
-	if recordTTLEnvVar == "" {
-		recordTTL = time.Second * ddd.DEFAULT_RECORD_TTL
-	} else {
-		ttl, err := strconv.Atoi(recordTTLEnvVar)
-		if err != nil {
-			slog.Error("could not parse DDD_RECORD_TTL", "error", err, "var", recordTTLEnvVar)
-			recordTTL = time.Second * ddd.DEFAULT_RECORD_TTL
-		} else {
-			recordTTL = time.Second * time.Duration(ttl)
-		}
-	}
+	level := new(slog.LevelVar)
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
 
-	var refreshInterval time.Duration
-	refreshIntervalEnvVar := os.Getenv("DDD_REFRESH_INTERVAL")
-	if refreshIntervalEnvVar == "" {
-		refreshInterval = ddd.DEFAULT_REFRESH_INTERVAL * time.Second
-	} else {
-		ttl, err := strconv.Atoi(refreshIntervalEnvVar)
-		if err != nil {
-			slog.Error("could not parse DDD_REFRESH_INTERVAL", "error", err, "var", refreshIntervalEnvVar)
-			refreshInterval = ddd.DEFAULT_REFRESH_INTERVAL * time.Second
-		} else {
-			refreshInterval = time.Second * time.Duration(ttl)
-		}
-	}
-
-	zone := os.Getenv("DDD_ZONE")
-	if zone == "" {
-		slog.Error("fatal: DDD_ZONE must be set")
-		os.Exit(1)
-	}
-	zone = strings.TrimSuffix(zone, ".")
-	zone = zone + "."
-
-	recordName := os.Getenv("DDD_RECORD_NAME")
-	if recordName == "" {
-		slog.Error("fatal: DDD_RECORD_NAME must be set")
-		os.Exit(1)
-	}
-
-	interfaceName := os.Getenv("DDD_INTERFACE_NAME")
-
-	if addressSource == ddd.SOURCE_INTERFACE && interfaceName == "" {
-		slog.Error("fatal: DDD_INTERFACE_NAME must be set when using interface address source")
-		os.Exit(1)
-	}
-
-	dnsProvider, err := providers.GetProvider()
+	cfg, err := config.Load(*path)
 	if err != nil {
-		slog.Error("fatal: no dns provider configured", "error", err)
-		os.Exit(1)
+		fatal("loading config", err)
+	}
+	if cfg.LogLevel != "" {
+		if err := level.UnmarshalText([]byte(cfg.LogLevel)); err != nil {
+			fatal("log_level", err)
+		}
+	}
+	d, err := ddd.New(cfg)
+	if err != nil {
+		fatal("invalid config", err)
+	}
+	if *check {
+		fmt.Printf("config ok: %d records\n", len(d.Records))
+		return
 	}
 
-	url4 := os.Getenv("DDD_WEB_URLV4")
-	url6 := os.Getenv("DDD_WEB_URLV6")
-	if addressSource == ddd.SOURCE_WEB {
-		if usev4 == "true" && url4 == "" {
-			slog.Error("fatal: DDD_WEB_URLV4 must be set when using web address source")
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if *once {
+		if d.Tick(ctx) > 0 {
 			os.Exit(1)
 		}
-		if usev6 == "true" && url6 == "" {
-			slog.Error("fatal: DDD_WEB_URLV6 must be set when using web address source")
-			os.Exit(1)
-		}
+		return
 	}
+	d.Run(ctx)
+}
 
-	ignoreCachedAfter := os.Getenv("DDD_IGNORE_CACHED_AFTER")
-	ignoreCachedAfterInt, err := strconv.Atoi(ignoreCachedAfter)
+func listProviders(args []string) {
+	if len(args) == 0 {
+		fmt.Println(strings.Join(providers.Names(), "\n"))
+		return
+	}
+	fields, err := providers.Fields(args[0])
 	if err != nil {
-		ignoreCachedAfterInt = 5
+		fatal("providers", err)
 	}
+	fmt.Printf("%s config keys (case, '_' and '-' are ignored):\n", args[0])
+	if len(fields) == 0 {
+		fmt.Println("  (none)")
+	}
+	for _, f := range fields {
+		fmt.Printf("  %-32s %s\n", f.Key, f.Type)
+	}
+}
 
-	ddd := &ddd.Daemon{
-		AllowIPv4:         usev4 == "true",
-		AllowIPv6:         usev6 == "true",
-		AddressSource:     addressSource,
-		RefreshInterval:   refreshInterval,
-		RecordTTL:         recordTTL,
-		Zone:              zone,
-		RecordName:        recordName,
-		InterfaceName:     interfaceName,
-		RecordSetter:      dnsProvider,
-		WebURL4:           url4,
-		WebURL6:           url6,
-		IgnoreCachedAfter: ignoreCachedAfterInt,
-	}
-	ddd.Serve()
+func fatal(what string, err error) {
+	slog.Error("fatal: "+what, "err", err)
+	os.Exit(1)
 }

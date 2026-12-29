@@ -1,282 +1,153 @@
+// Package ddd keeps a set of DNS records pointed at this machine's address.
 package ddd
 
 import (
 	"context"
 	"fmt"
-	"io"
 	"log/slog"
-	"net"
-	"net/http"
 	"net/netip"
-	"reflect"
-	"strings"
 	"time"
 
+	"github.com/argonaut0/ddd/pkg/config"
+	"github.com/argonaut0/ddd/pkg/discovery"
+	"github.com/argonaut0/ddd/pkg/providers"
 	"github.com/libdns/libdns"
 )
 
-const DDD_VERSION = "0.0.1"
+const DDD_VERSION = "0.1.0"
+
+// updateTimeout bounds a single provider call.
+const updateTimeout = time.Minute
+
+// Record is a configured record plus its runtime state.
+type Record struct {
+	Name     string
+	Zone     string
+	Endpoint string
+	Family   discovery.Family
+	TTL      time.Duration
+
+	Source *discovery.Source
+	Setter libdns.RecordSetter
+
+	last       netip.Addr
+	lastUpdate time.Time
+}
+
+func (r *Record) String() string {
+	t := "A"
+	if r.Family == discovery.IPv6 {
+		t = "AAAA"
+	}
+	return fmt.Sprintf("%s %s.%s", t, r.Name, r.Zone)
+}
 
 type Daemon struct {
-	AllowIPv4     bool
-	AllowIPv6     bool
-	AddressSource AddressSource
-	// Interval for checking if the IP address has changed, seconds
-	RefreshInterval time.Duration
-	RecordTTL       time.Duration
-	// ie. "example.com."
-	Zone         string
-	RecordSetter libdns.RecordSetter
-	// name of record relative to root zone
-	RecordName string
-	// name of interface to retrieve address from
-	InterfaceName string
-	// URL of whoami API to get address from
-	WebURL4 string
-	// for ipv6
-	WebURL6 string
-	// cache of current IPs
-	CurrentA    string
-	CurrentAAAA string
-	// ignore cached current IPs after n intervals
-	IgnoreCachedAfter int
+	Interval         time.Duration
+	ForceUpdateAfter time.Duration
+	Records          []*Record
 }
 
-const DEFAULT_RECORD_TTL = 300       // 5 minutes
-const DEFAULT_REFRESH_INTERVAL = 120 // 2 minutes
-
-func (dm *Daemon) Serve() {
-	slog.Info("Starting Dynamic DNS Daemon", "version", DDD_VERSION)
-	switch dm.AddressSource {
-	case SOURCE_WEB:
-		slog.Info("Using web api", "ipv4", dm.WebURL4, "ipv6", dm.WebURL6)
-	case SOURCE_INTERFACE:
-		slog.Info("Using interface", "iface", dm.InterfaceName)
-	}
-	slog.Info("refresh interval", "seconds", dm.RefreshInterval.Seconds())
-	slog.Info("provider", "provider", reflect.TypeOf(dm.RecordSetter))
-
-	if !dm.AllowIPv4 {
-		slog.Debug("IPv4 disabled")
-	}
-	if !dm.AllowIPv6 {
-		slog.Debug("IPv6 disabled")
+// New builds a Daemon from a validated config. Each endpoint's provider is
+// created once and shared by the records that use it.
+func New(cfg *config.Config) (*Daemon, error) {
+	setters := map[string]libdns.RecordSetter{}
+	for name, ep := range cfg.Endpoints {
+		s, err := providers.New(ep.Provider, ep.Config)
+		if err != nil {
+			return nil, fmt.Errorf("endpoint %q: %w", name, err)
+		}
+		setters[name] = s
 	}
 
-	slog.Info("running initial update")
-	dm.CheckIP(true)
+	d := &Daemon{Interval: cfg.Interval, ForceUpdateAfter: cfg.ForceUpdateAfter}
+	for i, rc := range cfg.Records {
+		src, err := discovery.Build(&rc.Discovery)
+		if err != nil {
+			return nil, fmt.Errorf("records[%d] (%s): %w", i, rc.Name, err)
+		}
+		fam := discovery.IPv4
+		if rc.Type == "AAAA" {
+			fam = discovery.IPv6
+		}
+		d.Records = append(d.Records, &Record{
+			Name: rc.Name, Zone: rc.Zone, Endpoint: rc.Endpoint,
+			Family: fam, TTL: rc.TTL,
+			Source: src, Setter: setters[rc.Endpoint],
+		})
+	}
+	return d, nil
+}
 
-	refreshTicker := time.NewTicker(dm.RefreshInterval)
-
-	cycles := 0
-
+// Run updates once immediately and then every Interval until ctx is done.
+func (d *Daemon) Run(ctx context.Context) {
+	slog.Info("starting dynamic dns daemon", "version", DDD_VERSION, "records", len(d.Records), "interval", d.Interval)
+	d.Tick(ctx)
+	t := time.NewTicker(d.Interval)
+	defer t.Stop()
 	for {
-		<-refreshTicker.C
-		dm.CheckIP(cycles > dm.IgnoreCachedAfter)
-		if cycles > dm.IgnoreCachedAfter {
-			cycles = 0
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			d.Tick(ctx)
 		}
-		cycles++
 	}
 }
 
-func (dm *Daemon) CheckIP(force bool) {
-	ctx := context.Background()
-
-	slog.Info("checking current address")
-	var candidateIPs []netip.Addr
-	var err error
-	switch dm.AddressSource {
-	case SOURCE_INTERFACE:
-		candidateIPs, err = dm.GetIPsByInterface()
-	case SOURCE_WEB:
-		candidateIPs, err = dm.GetIPsByWeb()
-	default:
-		slog.Error("no address source specified")
-	}
-	if err != nil {
-		slog.Error("failed to get candidate IPs", "err", err)
-		return
-	}
-
-	ips, err := dm.ChooseIPs(candidateIPs)
-	if err != nil {
-		slog.Error("failed to choose IP", "err", err)
-		return
-	}
-
-	for _, ip := range ips {
-		if force {
-			slog.Info("ignoring whether address has changed, forcing update")
-		} else {
-			if ip.Is4() {
-				if ip.String() == dm.CurrentA {
-					slog.Info("no change in IPv4 address, skipping update", "ip", ip.String())
-					continue
-				}
-			} else {
-				if ip.String() == dm.CurrentAAAA {
-					slog.Info("no change in IPv6 address, skipping update", "ip", ip.String())
-					continue
-				}
-			}
-		}
-		err = dm.UpdateDNS(ctx, ip)
-		if err != nil {
-			slog.Error("failed to update record", "err", err)
-			continue
-		}
-		if ip.Is4() {
-			dm.CurrentA = ip.String()
-		} else {
-			dm.CurrentAAAA = ip.String()
-		}
-		slog.Info("record updated")
-	}
-}
-func (dm *Daemon) GetIPsByInterface() ([]netip.Addr, error) {
-	iface, err := net.InterfaceByName(dm.InterfaceName)
-	if err != nil {
-		slog.Error("failed to get interface", "iface", dm.InterfaceName, "err", err)
-		return nil, err
-	}
-
-	addrs, err := iface.Addrs()
-	if err != nil {
-		slog.Error("failed to get iface addrs", "iface", dm.InterfaceName, "err", err)
-		return nil, err
-	}
-
-	candidateIPs := []netip.Addr{}
-	for _, addr := range addrs {
-		pfix, err := netip.ParsePrefix(addr.String())
-		if err != nil {
-			return nil, fmt.Errorf("could not parse prefix %v : %w", addr.String(), err)
-		}
-		ip := pfix.Addr()
-		if !ip.IsGlobalUnicast() {
-			slog.Debug("ignoring non-GUA address", "ip", ip, "iface", dm.InterfaceName)
-			continue
-		}
-
-		if ip.IsPrivate() {
-			slog.Debug("ignoring private address", "ip", ip, "iface", dm.InterfaceName)
-			continue
-		}
-
-		slog.Info("found potential address", "ip", ip, "iface", dm.InterfaceName)
-		candidateIPs = append(candidateIPs, ip)
-	}
-
-	return candidateIPs, nil
+type discovered struct {
+	ip  netip.Addr
+	err error
 }
 
-func (dm *Daemon) GetIPsByWeb() ([]netip.Addr, error) {
-	candidateIPs := make([]netip.Addr, 0)
-	// fixme: this breaks if only one of the APIs is available
-	urls := []string{dm.WebURL4, dm.WebURL6}
-	for _, url := range urls {
-		resp, err := http.Get(url)
-
-		if err != nil {
-			slog.Error("failed to make request to whoami", "api", url, "err", err)
-			continue
+// Tick checks every record once. It returns the number of records that
+// failed (discovery or update).
+func (d *Daemon) Tick(ctx context.Context) (failed int) {
+	cache := map[string]discovered{}
+	for _, r := range d.Records {
+		if ctx.Err() != nil {
+			return failed
 		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			slog.Error("non-ok response from whoami", "api", url, "status", resp.Status)
-			continue
+		if err := d.check(ctx, r, cache); err != nil {
+			failed++
+			slog.Error("record check failed", "record", r, "endpoint", r.Endpoint, "err", err)
 		}
-		response, err := io.ReadAll(resp.Body)
-		if err != nil {
-			slog.Error("failed to read response body", "api", url, "err", err)
-			continue
-		}
-		ip, err := netip.ParseAddr(strings.TrimSpace(string(response)))
-
-		if err != nil {
-			slog.Error("failed to parse IP from api response", "api", url, "response", string(response), "err", err)
-			continue
-		}
-
-		slog.Info("found potential address", "ip", ip.String(), "api", url)
-		candidateIPs = append(candidateIPs, ip)
 	}
-	return candidateIPs, nil
+	return failed
 }
 
-func (dm *Daemon) ChooseIPs(ips []netip.Addr) ([]netip.Addr, error) {
-	if len(ips) == 0 {
-		return nil, fmt.Errorf("no addresses available")
+func (d *Daemon) check(ctx context.Context, r *Record, cache map[string]discovered) error {
+	ckey := fmt.Sprintf("%s|%d", r.Source.Key, r.Family)
+	res, ok := cache[ckey]
+	if !ok {
+		res.ip, res.err = r.Source.Discover(ctx, r.Family)
+		cache[ckey] = res
 	}
-	var v4Candidate netip.Addr
-	var v6Candidate netip.Addr
-	picked := []netip.Addr{}
-
-	if dm.AllowIPv4 {
-		for _, candidateIP := range ips {
-			if candidateIP.Is4() {
-				v4Candidate = candidateIP
-				break
-			}
-		}
+	if res.err != nil {
+		return fmt.Errorf("discovering address (%s): %w", r.Source.Method, res.err)
 	}
-	if dm.AllowIPv6 {
-		for _, candidateIP := range ips {
-			if candidateIP.Is6() {
-				v6Candidate = candidateIP
-				break
-			}
-		}
-	}
-	if v4Candidate.IsValid() {
-		slog.Info("using IPv4 address", "ip", v4Candidate.String())
-		picked = append(picked, v4Candidate)
-	}
-	if v6Candidate.IsValid() {
-		slog.Info("using IPv6 address", "ip", v6Candidate.String())
-		picked = append(picked, v6Candidate)
-	}
-	if len(picked) < 1 {
-		return nil, fmt.Errorf("no enabled address available")
-	}
-	return picked, nil
-}
-
-func (dm *Daemon) UpdateDNS(ctx context.Context, ip netip.Addr) error {
-
-	var recordType string
-	if ip.Is4() {
-		recordType = "A"
-	} else {
-		recordType = "AAAA"
+	ip := res.ip
+	if (r.Family == discovery.IPv4) != ip.Is4() {
+		return fmt.Errorf("discovered %s which does not match record type", ip)
 	}
 
-	slog.Info(
-		"setting record",
-		"zone", dm.Zone,
-		"name", dm.RecordName,
-		"ip", ip.String(),
-		"type", recordType,
-		"ttl", dm.RecordTTL.Seconds())
+	unchanged := ip == r.last
+	stale := time.Since(r.lastUpdate) >= d.ForceUpdateAfter
+	if unchanged && !stale {
+		slog.Debug("address unchanged", "record", r, "ip", ip)
+		return nil
+	}
 
-	_, err := dm.RecordSetter.SetRecords(ctx, dm.Zone, []libdns.Record{
-		libdns.Address{
-			Name: dm.RecordName,
-			TTL:  dm.RecordTTL,
-			IP:   ip,
-		},
+	slog.Info("setting record", "record", r, "ip", ip, "ttl", r.TTL, "forced", unchanged)
+	uctx, cancel := context.WithTimeout(ctx, updateTimeout)
+	defer cancel()
+	_, err := r.Setter.SetRecords(uctx, r.Zone, []libdns.Record{
+		libdns.Address{Name: r.Name, TTL: r.TTL, IP: ip},
 	})
-
 	if err != nil {
-		slog.Error(
-			"failed setting record",
-			"zone", dm.Zone,
-			"name", dm.RecordName,
-			"ip", ip.String(),
-			"err", err,
-			"provider", reflect.TypeOf(dm.RecordSetter))
-		return err
+		return fmt.Errorf("setting record: %w", err)
 	}
+	r.last, r.lastUpdate = ip, time.Now()
+	slog.Info("record updated", "record", r, "ip", ip)
 	return nil
 }

@@ -1,92 +1,111 @@
 # Dynamic DNS Daemon
-No other dynamic DNS clients worked for me... so I wrote my own
+No other dynamic DNS clients worked for me... so I wrote my own.
+
+`ddd` periodically discovers this machine's public IPv4/IPv6 address and keeps a list of `A`/`AAAA`
+records up to date at any of 89 DNS providers (plus a log-only `stub` provider for testing), using [libdns](https://github.com/libdns/libdns).
 
 ## Usage
-Set environment variables:
 
-todo
+```sh
+cp config.example.yaml /etc/ddd/config.yaml   # edit it
+ddd -check                                    # validate the config
+ddd                                           # run the daemon
+```
 
-Run the binary.
+| flag / command | |
+|---|---|
+| `-config FILE` | config path (default `$DDD_CONFIG`, else `/etc/ddd/config.yaml`) |
+| `-once` | update every record once and exit (non-zero if any failed) |
+| `-check` | validate the config and exit |
+| `ddd providers` | list provider names |
+| `ddd providers NAME` | list the config keys a provider accepts |
 
-## Providers from libdns
+Docker: `docker run -v ./config.yaml:/etc/ddd/config.yaml ghcr.io/argonaut0/ddd`
 
-The following is a list of dns providers and their status.
+## Configuration
 
-Official libdns providers:
-- ~~[acmedns](https://github.com/libdns/acmedns)~~ Does not support DDNS
-- ~~[acmeproxy](https://github.com/libdns/acmeproxy)~~ Does not support DDNS
-- [alidns](https://github.com/libdns/alidns)
-- [autodns](https://github.com/libdns/autodns)
-- [azure](https://github.com/libdns/azure)
-- [bunny](https://github.com/libdns/bunny)
-- ~~[civo](https://github.com/libdns/civo)~~ Provider archived
-- [cloudflare](https://github.com/libdns/cloudflare)
-- [cloudns](https://github.com/libdns/cloudns)
-- [ddnss](https://github.com/libdns/ddnss)
-- [desec](https://github.com/libdns/desec)
-- [digitalocean](https://github.com/libdns/digitalocean)
-- [dinahosting](https://github.com/libdns/dinahosting)
-- [directadmin](https://github.com/libdns/directadmin)
-- [dnsexit](https://github.com/libdns/dnsexit)
-- [dnsimple](https://github.com/libdns/dnsimple)
-- [dnspod](https://github.com/libdns/dnspod)
-- [dnsupdate](https://github.com/libdns/dnsupdate)
+See [config.example.yaml](config.example.yaml). In short:
 
-- [dnsmadeeasy](https://github.com/libdns/dnsmadeeasy)
-- ~~[dode](https://github.com/libdns/dode)~~ Does not support DDNS
-- [domainnameshop](https://github.com/libdns/domainnameshop)
-- [dreamhost](https://github.com/libdns/dreamhost)
-- [duckdns](https://github.com/libdns/duckdns)
-- [dynu](https://github.com/libdns/dynu)
-- [dynv6](https://github.com/libdns/dynv6)
-- [easydns](https://github.com/libdns/easydns)
-- [exoscale](https://github.com/libdns/exoscale)
-- [gandi](https://github.com/libdns/gandi)
-- [gcore](https://github.com/libdns/gcore)
-- [glesys](https://github.com/libdns/glesys)
-- [godaddy](https://github.com/libdns/godaddy)
-- [googleclouddns](https://github.com/libdns/googleclouddns)
-- [he](https://github.com/libdns/he)
-- [hetzner](https://github.com/libdns/hetzner)
-- [hexonet](https://github.com/libdns/hexonet)
-- [hosttech](https://github.com/libdns/hosttech)
-- [huaweicloud](https://github.com/libdns/huaweicloud)
-- [infomaniak](https://github.com/libdns/infomaniak)
-- [inwx](https://github.com/libdns/inwx)
-- [ionos](https://github.com/libdns/ionos)
-- [katapult](https://github.com/libdns/katapult)
-- [leaseweb](https://github.com/libdns/leaseweb)
-- [linode](https://github.com/libdns/linode)
-- [loopia](https://github.com/libdns/loopia)
-- [luadns](https://github.com/libdns/luadns)
-- [mailinabox](https://github.com/libdns/mailinabox)
-- [metaname](https://github.com/libdns/metaname)
-- [mijnhost](https://github.com/libdns/mijnhost)
-- [mythicbeasts](https://github.com/libdns/mythicbeasts)
-- [namedotcom](https://github.com/libdns/namedotcom)
-- [namecheap](https://github.com/libdns/namecheap)
-- [namesilo](https://github.com/libdns/namesilo)
-- [nanelo](https://github.com/libdns/nanelo)
-- [netcup](https://github.com/libdns/netcup)
-- [netlify](https://github.com/libdns/netlify)
-- [neoserv](https://github.com/libdns/neoserv)
-- [nfsn](https://github.com/libdns/nfsn)
-- [nicrudns](https://github.com/libdns/nicrudns)
-- [njalla](https://github.com/libdns/njalla)
-- [openstack-designate](https://github.com/libdns/openstack-designate)
-- [ovh](https://github.com/libdns/ovh)
-- [porkbun](https://github.com/libdns/porkbun)
-- [powerdns](https://github.com/libdns/powerdns)
-- [regfish](https://github.com/libdns/regfish)
-- [rfc2136](https://github.com/libdns/rfc2136)
-- [route53](https://github.com/libdns/route53)
-- ~~scaleway~~ Provider archived
-- [selectel](https://github.com/libdns/selectel)
-- [tencentcloud](https://github.com/libdns/tencentcloud)
-- [timeweb](https://github.com/libdns/timeweb)
-- [totaluptime](https://github.com/libdns/totaluptime)
-- [transip](https://github.com/libdns/transip)
-- [vercel](https://github.com/libdns/vercel)
-- [vultr](https://github.com/libdns/vultr)
-- [westcn](https://github.com/libdns/westcn)
+```yaml
+endpoints:                    # named provider accounts
+  cf:
+    provider: cloudflare      # see `ddd providers`
+    zone: example.com         # default zone for records using this endpoint
+    config:                   # see `ddd providers cloudflare`
+      api_token: ${CLOUDFLARE_API_TOKEN}
 
+records:                      # every record is configured independently
+  - name: home                # relative to the zone, "@" = apex
+    endpoint: cf
+    type: A                   # A | AAAA
+    ttl: 5m                   # optional
+    discovery:
+      method: web             # web | interface
+      url: https://icanhazip.com
+```
+
+Top level options: `interval` (default `2m`), `force_update_after` (`30m`; re-push even if unchanged),
+`ttl` (`5m`), `log_level` (`info`).
+
+- `${VAR}` in string values is replaced from the environment (an unset variable is an error).
+- Unknown keys are errors, so typos don't silently do nothing.
+- Provider config keys are the fields of the libdns provider; case, `_` and `-` are ignored
+  (`api_token` = `APIToken` = `api-token`). Durations may be written as `30s`.
+- Records with identical `discovery` share one lookup per cycle; use YAML anchors (`&x` / `*x`) to avoid repeating it.
+- A record is only pushed when its address changed (or `force_update_after` elapsed). Failures are retried next cycle.
+
+### Discovery methods
+
+| method | options | |
+|---|---|---|
+| `web` | `url`, `timeout` (10s) | GET the URL, expect the address as plain text. The connection is forced to IPv4 or IPv6 to match the record type, so one dual-stack URL works for both. |
+| `interface` | `name` | first public address of the right family on the interface (private, link-local and CGNAT addresses are skipped) |
+
+## Supported providers
+
+`alidns` `all-inkl` `arvancloud` `autodns` `azure` `binarylane` `bluecat` `bunny` `cloudflare` `cloudns`
+`connbyte` `conoha` `desec` `digitalocean` `dinahosting` `directadmin` `dnsexit` `dnsimple` `dnsmadeeasy`
+`dnsupdate` `domainchief` `domainnameshop` `dreamhost` `duckdns` `dynu` `dynv6` `easydns` `edgeone` `enum`
+`gandi` `gcore` `glesys` `godaddy` `googleclouddns` `he` `hetzner` `hosterby` `httpnet` `huaweicloud`
+`infomaniak` `inwx` `ionos` `liara` `linode` `loopia` `luadns` `mailinabox` `metaname` `mijnhost` `mittwald`
+`muumuu` `mythicbeasts` `namecheap` `namedotcom` `nameocean` `namesilo` `neoserv` `netcup` `netlify` `netnod`
+`nfsn` `njalla` `noderings` `oraclecloud` `ovh` `parspack` `porkbun` `powerdns` `pph` `regery` `regfish`
+`rfc2136` `route53` `scaleway` `selectel` `servercow` `simplydotcom` `spaceship` `tecnocratica`
+`tencentcloud` `thelittlehost` `timeweb` `transip` `unifi` `vercel` `volcengine` `vultr` `wedos` `westcn`
+
+
+Run `ddd providers NAME` to see a provider's config keys. Providers are used as-is from
+`github.com/libdns/*`; consult each provider's README for credential setup and permissions.
+
+### Not supported
+
+| provider | why |
+|---|---|
+| acmedns, acmeproxy, dode, ednsde, nanelo | ACME challenge / TXT only, can't set A/AAAA records |
+| civo | repository archived |
+| websupport, cert-manager | applications, not importable provider packages |
+| ddnss, dnspod, exoscale, hexonet, hosttech, katapult, leaseweb, nicrudns, openstack-designate, totaluptime | still use the pre-v1 libdns API (incompatible); revisit when they migrate |
+
+Several providers (e.g. `unifi`, `bluecat`, `mailinabox`, `dnsupdate`, `rfc2136`) manage self-hosted DNS.
+
+## Developing
+
+### Adding a provider
+
+1. Add a line to [pkg/providers/providers.list](pkg/providers/providers.list)
+   (`name`, or `name module/path` for `/v2` modules).
+2. `go get <module>@latest && go generate ./... && go mod tidy`
+
+That's it: configuration, validation and `ddd providers` work by reflection over the provider's struct.
+A provider needs a `Provider` type implementing `libdns.RecordSetter`.
+
+### Adding a discovery method
+
+Register a method with an options struct in `pkg/discovery` (see `web.go`).
+
+### Notes
+
+- The binary includes all providers (~75 MB).
+- `github.com/vultr/govultr/v3` is pinned to v3.20.0 because `libdns/vultr/v2` doesn't build with newer releases.
+  `go get -u` will undo this.
+- `libdns/libdns` resolves to a v1.2.0 alpha because `libdns/liara` requires it.
