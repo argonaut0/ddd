@@ -31,8 +31,7 @@ endpoints:                    # named provider accounts
   cf:
     provider: cloudflare      # see `ddd providers`
     zone: example.com         # default zone for records using this endpoint
-    config:                   # see `ddd providers cloudflare`
-      api_token: ${CLOUDFLARE_API_TOKEN}
+    # api_token is a secret, so it is not written here, see "Secrets" below
 
 records:                      # every record is configured independently
   - name: home                # relative to the zone, "@" = apex
@@ -53,6 +52,25 @@ Top level options: `interval` (default `2m`), `force_update_after` (`30m`; re-pu
   (`api_token` = `APIToken` = `api-token`). Durations may be written as `30s`.
 - Records with identical `discovery` share one lookup per cycle; use YAML anchors (`&x` / `*x`) to avoid repeating it.
 - A record is only pushed when its address changed (or `force_update_after` elapsed). Failures are retried next cycle.
+
+### Secrets
+
+Credentials never go in the config file: a setting that looks like a secret (name contains
+`key`, `token`, `secret`, `pass`, `credential`, `auth`, `tsig`, ... and doesn't end in `name`, `id`, `url`, ...)
+written as a literal makes `ddd` refuse to start. Provide it in one of these ways:
+
+| how | example |
+|---|---|
+| environment, by convention (just omit it from the YAML) | `DDD_CF_API_TOKEN=...` for endpoint `cf`, key `api_token` |
+| key file, by convention | `DDD_CF_API_TOKEN_FILE=/run/secrets/cf_token` |
+| explicit env reference | `api_token: ${CLOUDFLARE_API_TOKEN}` |
+| explicit file reference | `api_token: {file: /run/secrets/cf_token}` |
+
+The convention is `DDD_<ENDPOINT>_<KEY>`, uppercased with other characters turned into `_`
+(endpoint `home-dns`, key `key_name` -> `DDD_HOME_DNS_KEY_NAME`). Anything set in the YAML wins over the
+environment, and setting both `X` and `X_FILE` is an error. Files have trailing newlines stripped.
+`ddd providers NAME` shows every key, its environment variable and whether it counts as a secret.
+Non-secret settings (zone, region, server, ...) may be written in the YAML or set the same way.
 
 ### Discovery methods
 

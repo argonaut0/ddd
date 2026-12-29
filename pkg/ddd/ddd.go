@@ -53,7 +53,21 @@ type Daemon struct {
 func New(cfg *config.Config) (*Daemon, error) {
 	setters := map[string]libdns.RecordSetter{}
 	for name, ep := range cfg.Endpoints {
-		s, err := providers.New(ep.Provider, ep.Config)
+		fields, err := providers.Fields(ep.Provider)
+		if err != nil {
+			return nil, fmt.Errorf("endpoint %q: %w", name, err)
+		}
+		var stringKeys []string
+		for _, f := range fields {
+			if f.Type == "string" {
+				stringKeys = append(stringKeys, f.Key)
+			}
+		}
+		pcfg, err := ep.ResolveConfig(name, stringKeys)
+		if err != nil {
+			return nil, err
+		}
+		s, err := providers.New(ep.Provider, pcfg)
 		if err != nil {
 			return nil, fmt.Errorf("endpoint %q: %w", name, err)
 		}

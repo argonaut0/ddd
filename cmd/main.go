@@ -81,12 +81,20 @@ func listProviders(args []string) {
 	if err != nil {
 		fatal("providers", err)
 	}
-	fmt.Printf("%s config keys (case, '_' and '-' are ignored):\n", args[0])
+	fmt.Printf("%s config keys (case, '_' and '-' are ignored).\n", args[0])
+	fmt.Println("Keys marked (secret) must come from ${VAR}, {file: path}, or the env var shown.")
 	if len(fields) == 0 {
 		fmt.Println("  (none)")
 	}
 	for _, f := range fields {
-		fmt.Printf("  %-32s %s\n", f.Key, f.Type)
+		note := ""
+		if f.Type == "string" {
+			note = "  env: " + strings.Replace(config.EnvName("x", f.Key), "DDD_X_", "DDD_<ENDPOINT>_", 1)
+			if config.IsSecretKey(f.Key) {
+				note += "  (secret)"
+			}
+		}
+		fmt.Printf("  %-28s %-8s%s\n", f.Key, f.Type, note)
 	}
 }
 

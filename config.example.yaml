@@ -1,5 +1,13 @@
 # ddd example configuration. Copy to /etc/ddd/config.yaml (or pass -config).
 # ${VAR} references in string values are replaced from the environment.
+#
+# Secrets (tokens, keys, passwords, ...) are NEVER written in this file; ddd
+# refuses to start if one is. Provide each secret by any of:
+#   - omitting it here and setting DDD_<ENDPOINT>_<KEY> in the environment,
+#     or DDD_<ENDPOINT>_<KEY>_FILE pointing at a file holding it
+#   - api_token: ${SOME_ENV_VAR}
+#   - api_token: {file: /run/secrets/token}
+# `ddd providers <name>` shows each key and its environment variable.
 
 interval: 2m             # how often addresses are checked
 force_update_after: 30m  # re-push a record even if unchanged after this long
@@ -12,17 +20,16 @@ endpoints:
   cloudflare:
     provider: cloudflare
     zone: example.com     # default zone for records using this endpoint
-    config:
-      api_token: ${CLOUDFLARE_API_TOKEN}
+    # api_token comes from DDD_CLOUDFLARE_API_TOKEN (or ..._FILE)
 
   home-rfc2136:
     provider: rfc2136
     zone: home.example.org
     config:
       server: 192.168.1.1:53
-      key_name: ddd.
+      key_name: ddd.          # not secret, fine to write here
       key_alg: hmac-sha256
-      key: ${RFC2136_KEY}
+      key: {file: /run/secrets/rfc2136_key}
 
 # Address discovery methods can be shared with YAML anchors.
 records:

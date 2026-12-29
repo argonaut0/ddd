@@ -38,7 +38,8 @@ type Endpoint struct {
 	Provider string `yaml:"provider"`
 	// Default zone for records using this endpoint.
 	Zone string `yaml:"zone"`
-	// Provider specific settings, see `ddd providers <name>`.
+	// Provider specific settings, see `ddd providers <name>`. Credentials
+	// must come from ${ENV}, {file: path} or the environment, never literals.
 	Config map[string]any `yaml:"config"`
 }
 
@@ -70,6 +71,15 @@ func Parse(raw []byte) (*Config, error) {
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return nil, err
 	}
+	// Secrets must not be literals; check the config as written, before expansion.
+	var written Config
+	if err := doc.Decode(&written); err != nil {
+		return nil, err
+	}
+	if err := checkNoLiteralSecrets(&written); err != nil {
+		return nil, err
+	}
+
 	var missing []string
 	expand(&doc, &missing)
 	if len(missing) > 0 {
